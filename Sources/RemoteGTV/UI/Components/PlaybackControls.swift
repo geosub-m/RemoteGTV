@@ -5,8 +5,8 @@ struct PlaybackControls: View {
     let onKey: (Keycode) -> Void
     
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
+        VStack(spacing: 7) {
+            HStack(spacing: 7) {
                 FuncButton(
                     icon: "house.fill",
                     label: "Home",
@@ -30,7 +30,7 @@ struct PlaybackControls: View {
                 )
             }
             
-            HStack(spacing: 10) {
+            HStack(spacing: 7) {
                 FuncButton(
                     icon: "speaker.wave.1.fill",
                     label: "Vol -",
@@ -66,22 +66,23 @@ private struct FuncButton: View {
     
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 3.5) {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(Theme.Colors.textPrimary)
                 Text(label)
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .font(.system(size: 8.8, weight: .medium, design: .rounded))
                     .foregroundColor(Theme.Colors.textSecondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.8)
             }
+            .padding(.horizontal, 2)
         }
         .buttonStyle(
             TactileButtonStyle(
-                width: 62,
-                height: 52,
-                shape: RoundedRectangle(cornerRadius: 11, style: .continuous),
+                width: 54,
+                height: 46,
+                shape: RoundedRectangle(cornerRadius: 10, style: .continuous),
                 isExternallyPressed: isExternallyPressed
             )
         )

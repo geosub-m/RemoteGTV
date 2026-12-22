@@ -28,7 +28,7 @@ struct RemoteTVApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
-        .defaultSize(width: 230, height: 430)
+        .defaultSize(width: 196, height: 330)
     }
 }
 

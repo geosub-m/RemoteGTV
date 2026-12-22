@@ -30,32 +30,25 @@ struct ContentView: View {
             
             // Main remote layout (never shifts when overlays appear)
             VStack(spacing: 0) {
-                // Unified top bar on the same row as the macOS traffic lights
+                // Unified top bar on the same row as macOS traffic lights + debug + compact power
                 HeaderView(
                     showLogs: $showLogs,
                     statusMessage: network.statusMessage,
                     connectionState: network.connectionState,
+                    isPowerPressed: activeKey == .power,
                     onStatusTap: {
                         if network.showDevicePicker {
                             network.closeDevicePicker()
                         } else {
                             network.openDevicePicker()
                         }
+                    },
+                    onPowerTap: {
+                        sendRemoteKey(.power)
                     }
                 )
                 .frame(height: 28)
                 .padding(.top, 2)
-                
-                // Power Control (top-right, matching original layout)
-                HStack {
-                    Spacer()
-                    PowerButton(
-                        isExternallyPressed: activeKey == .power,
-                        action: { sendRemoteKey(.power) }
-                    )
-                    .padding(.trailing, 4)
-                }
-                .padding(.top, 10)
                 
                 Spacer(minLength: 10)
                 
@@ -65,16 +58,16 @@ struct ContentView: View {
                     onKey: { sendRemoteKey($0) }
                 )
                 
-                Spacer(minLength: 14)
+                Spacer(minLength: 12)
                 
                 // 2x3 Functional Buttons
                 PlaybackControls(
                     activeKey: activeKey,
                     onKey: { sendRemoteKey($0) }
                 )
-                .padding(.bottom, 16)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .ignoresSafeArea(.container, edges: .top)
             
             // Floating Device Picker Overlay (does not shift remote layout)
@@ -104,7 +97,7 @@ struct ContentView: View {
                     .zIndex(3)
             }
         }
-        .frame(width: 230, height: 430)
+        .frame(width: 196, height: 330)
         .animation(Theme.Animations.overlay, value: network.showDevicePicker)
         .animation(Theme.Animations.overlay, value: network.isPairing)
         .onAppear {
@@ -175,7 +168,9 @@ struct HeaderView: View {
     @Binding var showLogs: Bool
     let statusMessage: String
     let connectionState: NetworkManager.ConnectionState
+    let isPowerPressed: Bool
     let onStatusTap: () -> Void
+    let onPowerTap: () -> Void
     
     @State private var isPulsing: Bool = false
     @State private var isStatusHovered: Bool = false
@@ -186,36 +181,37 @@ struct HeaderView: View {
     }
     
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             // Clear the red close & yellow minimize traffic light buttons on the left
             Spacer()
-                .frame(width: 44)
+                .frame(width: 36)
             
             Button(action: onStatusTap) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     ZStack {
                         if isConnecting {
                             Circle()
                                 .fill(statusColor.opacity(0.45))
-                                .frame(width: 12, height: 12)
+                                .frame(width: 10, height: 10)
                                 .scaleEffect(isPulsing ? 1.35 : 0.75)
                                 .opacity(isPulsing ? 0.0 : 0.75)
                         }
                         Circle()
                             .fill(statusColor)
-                            .frame(width: 7, height: 7)
-                            .shadow(color: statusColor.opacity(0.65), radius: 3, x: 0, y: 0)
+                            .frame(width: 6, height: 6)
+                            .shadow(color: statusColor.opacity(0.65), radius: 2.5, x: 0, y: 0)
                     }
-                    .frame(width: 12, height: 12)
+                    .frame(width: 10, height: 10)
                     
                     Text(statusMessage)
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
                         .foregroundColor(isStatusHovered ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .contentTransition(.opacity)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 3)
                 .background(
                     Capsule(style: .continuous)
                         .fill(Color.white.opacity(isStatusHovered ? 0.09 : 0.045))
@@ -232,13 +228,13 @@ struct HeaderView: View {
                 if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
             }
             
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
             
             Button(action: { showLogs = true }) {
                 Image(systemName: "ladybug.fill")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 10.5))
                     .foregroundColor(isBugHovered ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 20, height: 20)
                     .background(
                         Circle()
                             .fill(Color.white.opacity(isBugHovered ? 0.09 : 0.0))
@@ -254,6 +250,12 @@ struct HeaderView: View {
                 LogView()
                     .frame(width: 400, height: 300)
             }
+            
+            PowerButton(
+                size: 19,
+                isExternallyPressed: isPowerPressed,
+                action: onPowerTap
+            )
         }
         .onChange(of: isConnecting) { _, connecting in
             updatePulse(connecting)
@@ -308,9 +310,9 @@ struct PairingView: View {
                         )
                 )
                 .foregroundColor(Theme.Colors.textPrimary)
-                .font(.system(size: 16, weight: .bold, design: .monospaced))
+                .font(.system(size: 15, weight: .bold, design: .monospaced))
                 .multilineTextAlignment(.center)
-                .frame(width: 166)
+                .frame(width: 142)
                 .focused($isFieldFocused)
                 .onSubmit {
                     network.sendPairingSecret(pairingCode)
