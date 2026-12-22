@@ -20,15 +20,21 @@ class NetworkManager: NSObject, ObservableObject {
     
     // Connection State
     private var connection: NWConnection?
+    private var connectionGeneration: UInt64 = 0
+    private var retryWorkItem: DispatchWorkItem?
+    private var retryCount: Int = 0
     private var identity: SecIdentity?
     private var serverCertificateData: Data?
     private var currentPort: Int = 0
     private var lastConnectedIP: String?
-    private var pingTimer: Timer?
     private var receiveBuffer = Data()
     private var triedControlPortFirst: Bool = false
     private var isConfigured: Bool = false // Remote Config State
     private var netService: NetService? // Keep reference during resolution
+    
+    // UI helper: true when user has a saved TV so we don't flash device picker on launch
+    @Published var hasSavedDevice: Bool = false
+    @Published var showDevicePicker: Bool = false
     
     // Sleep/Wake
     private var isWakingUp: Bool = false
@@ -54,9 +60,13 @@ class NetworkManager: NSObject, ObservableObject {
         setupDiscovery()
         loadIdentity()
         
-        if let savedIP = UserDefaults.standard.string(forKey: lastDeviceIPKey) {
+        if let savedIP = UserDefaults.standard.string(forKey: lastDeviceIPKey), !savedIP.isEmpty {
+            self.hasSavedDevice = true
+            self.showDevicePicker = false
             autoConnect(to: savedIP)
         } else {
+            self.hasSavedDevice = false
+            self.showDevicePicker = true
             startDiscovery()
         }
     }
@@ -90,24 +100,47 @@ class NetworkManager: NSObject, ObservableObject {
         Logger.shared.log("Found saved device IP: \(ip). Auto-connecting...", category: "Network")
         self.lastConnectedIP = ip
         self.triedControlPortFirst = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            self.connectToIP(host: ip, port: 6466)
-        }
+        self.retryCount = 0
+        self.connectToIP(host: ip, port: 6466)
     }
     
     // MARK: - Discovery & Connection
     
     func startDiscovery() {
         self.connectionState = .searching
-        self.statusMessage = "Searching for Android TVs..."
+        self.statusMessage = "Searching..."
         discoveryManager.startDiscovery()
     }
     
+    func openDevicePicker() {
+        showDevicePicker = true
+        discoveryManager.startDiscovery()
+    }
+    
+    func closeDevicePicker() {
+        showDevicePicker = false
+        if connectionState == .connected || connectionState == .connecting {
+            discoveryManager.stopDiscovery()
+        }
+    }
+    
+    func manualReconnect() {
+        retryCount = 0
+        if let ip = lastConnectedIP {
+            connectToIP(host: ip, port: 6466)
+        } else {
+            openDevicePicker()
+        }
+    }
+    
     func connect(to endpoint: NWEndpoint) {
+        cancelScheduledRetry()
+        self.showDevicePicker = false
         self.connectionState = .connecting
         Logger.shared.log("Initiating connection process for: \(endpoint)", category: "Connection")
         
         if case .service(let name, let type, let domain, _) = endpoint {
+            netService?.stop()
             let service = NetService(domain: domain, type: type, name: name)
             service.delegate = self
             service.resolve(withTimeout: 5.0)
@@ -117,22 +150,43 @@ class NetworkManager: NSObject, ObservableObject {
         }
     }
     
+    private func cancelScheduledRetry() {
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
+    }
+    
+    private func teardownCurrentConnection() {
+        connectionGeneration &+= 1
+        if let existing = connection {
+            existing.stateUpdateHandler = nil
+            existing.cancel()
+            connection = nil
+        }
+        receiveBuffer.removeAll(keepingCapacity: false)
+        isConfigured = false
+    }
+    
     func connectToIP(host: String, port: Int) {
-         let hostEndpoint = NWEndpoint.Host(host)
-         let portEndpoint = NWEndpoint.Port(integerLiteral: UInt16(port))
-         
-         self.connectionState = .connecting
-         self.statusMessage = "Connecting to \(host)..."
-         self.currentPort = port
-         let parameters = createTLSParameters()
-         
-         self.connection = NWConnection(host: hostEndpoint, port: portEndpoint, using: parameters)
-         self.connection?.stateUpdateHandler = { [weak self] state in
-             self?.handleStateUpdate(state)
-         }
-         
-         self.receiveNextMessage()
-         self.connection?.start(queue: .main)
+        cancelScheduledRetry()
+        teardownCurrentConnection()
+        
+        let gen = connectionGeneration
+        let hostEndpoint = NWEndpoint.Host(host)
+        let portEndpoint = NWEndpoint.Port(integerLiteral: UInt16(port))
+        
+        self.connectionState = .connecting
+        self.statusMessage = retryCount > 0 ? "Reconnecting..." : "Connecting..."
+        self.currentPort = port
+        let parameters = createTLSParameters()
+        
+        let newConnection = NWConnection(host: hostEndpoint, port: portEndpoint, using: parameters)
+        self.connection = newConnection
+        
+        newConnection.stateUpdateHandler = { [weak self] state in
+            self?.handleStateUpdate(state, generation: gen)
+        }
+        
+        newConnection.start(queue: .main)
     }
     
     private func createTLSParameters() -> NWParameters {
@@ -157,74 +211,113 @@ class NetworkManager: NSObject, ObservableObject {
     
     // MARK: - State Handling
     
-    private func handleStateUpdate(_ state: NWConnection.State) {
+    private func handleStateUpdate(_ state: NWConnection.State, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
         Logger.shared.log("Connection state changed: \(state)", category: "Connection")
         switch state {
         case .ready:
-            handleReadyState()
+            handleReadyState(generation: generation)
+        case .waiting(let error):
+            handleWaitingState(error, generation: generation)
         case .failed(let error):
-            handleConnectionFailure(error)
+            handleConnectionFailure(error, generation: generation)
         case .cancelled:
             self.connectionState = .disconnected
-            self.stopPingTimer()
         default:
             break
         }
     }
     
-    private func handleReadyState() {
+    private func handleWaitingState(_ error: NWError, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
+        if case .tls(let status) = error, status == -9825 {
+            fallbackToPairingPort()
+            return
+        }
+        Logger.shared.log("Connection waiting: \(error)", category: "Connection")
+    }
+    
+    private func handleReadyState(generation: UInt64) {
+        guard generation == connectionGeneration else { return }
         Logger.shared.log("Connection READY on port \(self.currentPort).", category: "Connection")
-        self.connectionState = .connected
+        discoveryManager.stopDiscovery()
+        
+        receiveNextMessage(generation: generation)
         
         if self.currentPort == 6467 {
-            self.statusMessage = "Connected (Sending Pairing Request)"
+            self.connectionState = .connecting
+            self.statusMessage = "Pairing..."
             self.sendPairingRequest()
         } else {
             self.isConfigured = false
-            self.statusMessage = "Remote Connected!"
+            self.statusMessage = "Connecting..."
             self.sendRemoteConfig()
-            self.startPingTimer()
         }
     }
     
-    private func handleConnectionFailure(_ error: NWError) {
+    private func handleConnectionFailure(_ error: NWError, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
         Logger.shared.log("Connection FAILED: \(error)", category: "Connection", type: .error)
         
+        if case .tls(let status) = error, status == -9825 {
+            fallbackToPairingPort()
+            return
+        }
+        
         if self.currentPort == 6466 {
-            // Auto-retry control port logic
             retryControlPort()
         } else {
             self.connectionState = .error(error.localizedDescription)
-            self.statusMessage = "Connection failed: \(error.localizedDescription)"
-            self.stopPingTimer()
+            self.statusMessage = "Connection failed"
         }
     }
     
-    private func retryControlPort() {
-        Logger.shared.log("Retrying 6466 in 2.0s...", category: "Connection")
-        self.statusMessage = "Connection lost. Retrying..."
-        self.connection?.cancel()
-        self.connection = nil
-        self.stopPingTimer()
-        
-        if let ip = self.lastConnectedIP {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                guard let self = self else { return }
-                if self.connectionState != .connected && self.connectionState != .connecting {
-                    self.connectToIP(host: ip, port: 6466)
-                }
-            }
+    private func fallbackToPairingPort() {
+        Logger.shared.log("Certificate not recognized by TV. Switching to Pairing Port (6467)...", category: "Connection")
+        cancelScheduledRetry()
+        teardownCurrentConnection()
+        guard let ip = self.lastConnectedIP else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.connectToIP(host: ip, port: 6467)
         }
+        retryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+    
+    private func retryControlPort() {
+        cancelScheduledRetry()
+        teardownCurrentConnection()
+        
+        retryCount += 1
+        let delay = min(1.0 + Double(retryCount - 1) * 0.5, 4.0)
+        Logger.shared.log("Retrying 6466 in \(String(format: "%.1f", delay))s (attempt \(retryCount))...", category: "Connection")
+        
+        self.connectionState = .connecting
+        self.statusMessage = "Reconnecting..."
+        
+        guard let ip = self.lastConnectedIP else {
+            self.showDevicePicker = true
+            self.startDiscovery()
+            return
+        }
+        
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.connectToIP(host: ip, port: 6466)
+        }
+        retryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
     
     // MARK: - Protocol & Data Handling
     
-    private func receiveNextMessage() {
-        connection?.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, context, isComplete, error in
-            guard let self = self else { return }
+    private func receiveNextMessage(generation: UInt64) {
+        guard generation == connectionGeneration, let conn = connection else { return }
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, context, isComplete, error in
+            guard let self = self, generation == self.connectionGeneration else { return }
             
             if let error = error {
-                self.handleReceiveError(error)
+                self.handleReceiveError(error, generation: generation)
                 return
             }
             
@@ -242,39 +335,36 @@ class NetworkManager: NSObject, ObservableObject {
             }
             
             if !isComplete {
-                self.receiveNextMessage()
+                self.receiveNextMessage(generation: generation)
             }
         }
     }
     
-    private func handleReceiveError(_ error: NWError) {
+    private func handleReceiveError(_ error: NWError, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
         if case .posix(let code) = error, code == .ECANCELED { return }
-         Logger.shared.log("Receive error: \(error)", category: "Protocol", type: .error)
-         
-         // Handle TLS Certificate errors - fallback to pairing port
-         if case .tls(let status) = error {
-             if status == -9825 { // Bad certificate - need to pair
-                 Logger.shared.log("Certificate not recognized by TV. Switching to Pairing Port (6467)...", category: "Connection")
-                 self.connection?.cancel()
-                 if let ip = self.lastConnectedIP {
-                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                         self.connectToIP(host: ip, port: 6467)
-                     }
-                 }
-                 return
-             }
-         }
-         
-         if case .posix(let code) = error {
-             if code == .ECONNRESET || code == .ENOTCONN || code == .ETIMEDOUT {
-                 self.connectionState = .error("Connection lost: \(code)")
-                 return
-             }
-         }
-         
-         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-             self.receiveNextMessage()
-         }
+        Logger.shared.log("Receive error: \(error)", category: "Protocol", type: .error)
+        
+        if case .tls(let status) = error, status == -9825 {
+            fallbackToPairingPort()
+            return
+        }
+        
+        if self.currentPort == 6466 {
+            retryControlPort()
+            return
+        }
+        
+        if case .posix(let code) = error,
+           (code == .ECONNRESET || code == .ENOTCONN || code == .ETIMEDOUT) {
+            self.connectionState = .error("Connection lost")
+            self.statusMessage = "Connection lost"
+            return
+        }
+        
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.receiveNextMessage(generation: generation)
+        }
     }
     
     private func processBuffer() {
@@ -394,12 +484,15 @@ class NetworkManager: NSObject, ObservableObject {
             }
         case 2: // RemoteConfigureAck
              self.isConfigured = true
+             self.retryCount = 0
+             self.hasSavedDevice = true
              if let ip = self.lastConnectedIP {
                  UserDefaults.standard.set(ip, forKey: lastDeviceIPKey)
              }
              DispatchQueue.main.async {
-                 self.statusMessage = "Connected to TV"
+                 self.statusMessage = "Connected"
                  self.isPairing = false
+                 self.showDevicePicker = false
                  self.connectionState = .connected
              }
         case 8: // PingRequest
@@ -554,45 +647,33 @@ class NetworkManager: NSObject, ObservableObject {
     }
     
     func disconnect() {
-        stopPingTimer()
-        self.connection?.cancel()
-        self.connection = nil
+        cancelScheduledRetry()
+        teardownCurrentConnection()
+        discoveryManager.stopDiscovery()
+        netService?.stop()
+        netService = nil
         self.connectionState = .disconnected
     }
     
     // MARK: - Internal Helpers
     
-    private func startPingTimer() {
-        stopPingTimer()
-        DispatchQueue.main.async {
-            self.pingTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-                self?.sendPing()
-            }
-        }
-    }
-    
-    private func stopPingTimer() {
-        pingTimer?.invalidate()
-        pingTimer = nil
-    }
-    
-    private func sendPing() {
-        // Implementation disabled intentionally on V2
-    }
-    
     private func reconnectToControlPort() {
-        self.connection?.cancel()
-        self.connection = nil
+        cancelScheduledRetry()
+        teardownCurrentConnection()
         
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
             if let ip = self.lastConnectedIP {
                 self.connectToIP(host: ip, port: 6466)
             } else if let lastHost = self.netService?.hostName {
                 self.connectToIP(host: lastHost, port: 6466)
             } else {
-                 self.startDiscovery()
+                self.showDevicePicker = true
+                self.startDiscovery()
             }
         }
+        retryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
     }
     
     func sendRemoteConfigAck(code: Int) {

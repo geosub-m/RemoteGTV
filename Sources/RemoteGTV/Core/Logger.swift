@@ -15,6 +15,14 @@ class Logger: ObservableObject {
         let type: OSLogType
     }
     
+    static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+    
+    private let maxLogEntries = 250
+    
     // System log
     private let systemLog = OSLog(subsystem: "com.geosub.RemoteGTV", category: "Network")
     
@@ -27,22 +35,16 @@ class Logger: ObservableObject {
             let entry = LogEntry(date: Date(), category: category, message: message, type: type)
             DispatchQueue.main.async {
                 self.logs.append(entry)
-                // Limit buffer to last 1000 logs
-                if self.logs.count > 1000 {
-                    self.logs.removeFirst()
+                if self.logs.count > self.maxLogEntries {
+                    self.logs.removeFirst(self.logs.count - self.maxLogEntries)
                 }
             }
         }
-        
-        // 3. Print to Xcode Console (debug)
-        print("[\(category)] \(message)")
     }
     
     func exportLogs() -> String {
         return logs.map { entry in
-            let formatter = DateFormatter()
-            formatter.dateFormat = "HH:mm:ss.SSS"
-            let time = formatter.string(from: entry.date)
+            let time = Self.timeFormatter.string(from: entry.date)
             return "[\(time)] [\(entry.category)] \(entry.message)"
         }.joined(separator: "\n")
     }

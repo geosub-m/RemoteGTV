@@ -3,76 +3,171 @@ import AppKit
 import OSLog
 
 struct ContentView: View {
-    @StateObject var network = NetworkManager.shared
+    @StateObject private var network = NetworkManager.shared
     @State private var showLogs: Bool = false
+    @State private var activeKey: Keycode? = nil
+    @State private var keyMonitor: Any? = nil
+    @State private var keyHighlightResetWork: DispatchWorkItem? = nil
     
     var body: some View {
         ZStack {
-            Theme.Colors.darkBase.edgesIgnoringSafeArea(.all)
+            // Anodized aluminum remote body
+            Theme.Gradients.chassis
+                .ignoresSafeArea()
             
-            VStack(spacing: 20) {
-                // Header / Status
-                HeaderView(showLogs: $showLogs, statusMessage: network.statusMessage, connectionState: network.connectionState)
-                
-                // Device List Overlay
-                if network.connectionState == .disconnected || network.connectionState == .searching || network.connectionState == .connected {
-                    if network.connectionState != .connected {
-                        DeviceListOverlay()
+            // Subtle machined top-to-bottom inner rim highlight
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.10), Color.white.opacity(0.02), Color.black.opacity(0.35)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            
+            // Main remote layout (never shifts when overlays appear)
+            VStack(spacing: 0) {
+                // Unified top bar on the same row as the macOS traffic lights
+                HeaderView(
+                    showLogs: $showLogs,
+                    statusMessage: network.statusMessage,
+                    connectionState: network.connectionState,
+                    onStatusTap: {
+                        if network.showDevicePicker {
+                            network.closeDevicePicker()
+                        } else {
+                            network.openDevicePicker()
+                        }
                     }
-                }
+                )
+                .frame(height: 28)
+                .padding(.top, 2)
                 
-                // Power Control
+                // Power Control (top-right, matching original layout)
                 HStack {
                     Spacer()
-                    PowerButton()
-                        .padding(.trailing, 16)
+                    PowerButton(
+                        isExternallyPressed: activeKey == .power,
+                        action: { sendRemoteKey(.power) }
+                    )
+                    .padding(.trailing, 4)
                 }
+                .padding(.top, 10)
                 
-                Spacer()
+                Spacer(minLength: 10)
                 
-                // D-Pad
-                DirectionalPad()
+                // Circular D-Pad
+                DirectionalPad(
+                    activeKey: activeKey,
+                    onKey: { sendRemoteKey($0) }
+                )
                 
-                Spacer()
+                Spacer(minLength: 14)
                 
-                // Functional Buttons
-                PlaybackControls()
-                
-                // Pairing Prompt
-                if network.isPairing {
-                   PairingView()
-                }
-                
-                Spacer()
+                // 2x3 Functional Buttons
+                PlaybackControls(
+                    activeKey: activeKey,
+                    onKey: { sendRemoteKey($0) }
+                )
+                .padding(.bottom, 16)
             }
-            .padding()
+            .padding(.horizontal, 12)
+            .ignoresSafeArea(.container, edges: .top)
+            
+            // Floating Device Picker Overlay (does not shift remote layout)
+            if network.showDevicePicker && !network.isPairing {
+                Color.black.opacity(0.45)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        if network.hasSavedDevice {
+                            network.closeDevicePicker()
+                        }
+                    }
+                    .transition(.opacity)
+                
+                DeviceListOverlay()
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    .zIndex(2)
+            }
+            
+            // Floating Pairing Prompt Overlay
+            if network.isPairing {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                
+                PairingView()
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    .zIndex(3)
+            }
         }
+        .frame(width: 230, height: 430)
+        .animation(Theme.Animations.overlay, value: network.showDevicePicker)
+        .animation(Theme.Animations.overlay, value: network.isPairing)
         .onAppear {
-            NSApplication.shared.setActivationPolicy(.regular)
-            NSApplication.shared.activate(ignoringOtherApps: true)
-            setupKeyboardHandling()
+            installKeyboardMonitor()
+        }
+        .onDisappear {
+            removeKeyboardMonitor()
         }
     }
     
-    func setupKeyboardHandling() {
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+    private func sendRemoteKey(_ key: Keycode, flash: Bool = false) {
+        network.sendKey(key)
+        if flash {
+            triggerKeyFlash(key)
+        }
+    }
+    
+    private func triggerKeyFlash(_ key: Keycode) {
+        keyHighlightResetWork?.cancel()
+        activeKey = key
+        let work = DispatchWorkItem {
+            activeKey = nil
+        }
+        keyHighlightResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
+    
+    private func installKeyboardMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if network.isPairing { return event }
             
+            let mappedKey: Keycode?
             switch event.keyCode {
-            case 123: network.sendKey(.dpadLeft); return nil
-            case 124: network.sendKey(.dpadRight); return nil
-            case 125: network.sendKey(.dpadDown); return nil
-            case 126: network.sendKey(.dpadUp); return nil
-            case 36: network.sendKey(.dpadCenter); return nil // Enter
-            case 49: network.sendKey(.playPause); return nil // Space -> Play/Pause
-            case 53: network.sendKey(.back); return nil // Esc
-            case 51: network.sendKey(.back); return nil // Backspace
-            case 4: network.sendKey(.home); return nil // H
-            case 103: network.sendKey(.volumeUp); return nil
-            case 35: network.sendKey(.power); return nil // P
-            default: return event
+            case 123: mappedKey = .dpadLeft
+            case 124: mappedKey = .dpadRight
+            case 125: mappedKey = .dpadDown
+            case 126: mappedKey = .dpadUp
+            case 36:  mappedKey = .dpadCenter // Enter
+            case 49:  mappedKey = .playPause  // Space
+            case 53:  mappedKey = .back       // Esc
+            case 51:  mappedKey = .back       // Backspace
+            case 4:   mappedKey = .home       // H
+            case 103: mappedKey = .volumeUp
+            case 35:  mappedKey = .power      // P
+            default:  mappedKey = nil
             }
+            
+            if let key = mappedKey {
+                sendRemoteKey(key, flash: true)
+                return nil
+            }
+            return event
         }
+    }
+    
+    private func removeKeyboardMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        keyHighlightResetWork?.cancel()
+        keyHighlightResetWork = nil
     }
 }
 
@@ -80,23 +175,79 @@ struct HeaderView: View {
     @Binding var showLogs: Bool
     let statusMessage: String
     let connectionState: NetworkManager.ConnectionState
+    let onStatusTap: () -> Void
+    
+    @State private var isPulsing: Bool = false
+    @State private var isStatusHovered: Bool = false
+    @State private var isBugHovered: Bool = false
+    
+    private var isConnecting: Bool {
+        connectionState == .connecting || connectionState == .searching
+    }
     
     var body: some View {
-        HStack {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 10, height: 10)
-            Text(statusMessage)
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundColor(Theme.Colors.textSecondary)
+        HStack(spacing: 6) {
+            // Clear the red close & yellow minimize traffic light buttons on the left
             Spacer()
+                .frame(width: 44)
+            
+            Button(action: onStatusTap) {
+                HStack(spacing: 6) {
+                    ZStack {
+                        if isConnecting {
+                            Circle()
+                                .fill(statusColor.opacity(0.45))
+                                .frame(width: 12, height: 12)
+                                .scaleEffect(isPulsing ? 1.35 : 0.75)
+                                .opacity(isPulsing ? 0.0 : 0.75)
+                        }
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 7, height: 7)
+                            .shadow(color: statusColor.opacity(0.65), radius: 3, x: 0, y: 0)
+                    }
+                    .frame(width: 12, height: 12)
+                    
+                    Text(statusMessage)
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .foregroundColor(isStatusHovered ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(isStatusHovered ? 0.09 : 0.045))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(isStatusHovered ? 0.15 : 0.07), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Click to select or switch TV")
+            .onHover { inside in
+                isStatusHovered = inside
+                if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            }
+            
+            Spacer(minLength: 4)
+            
             Button(action: { showLogs = true }) {
                 Image(systemName: "ladybug.fill")
-                    .font(.system(size: 14))
-                    .foregroundColor(Theme.Colors.textSecondary)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(isBugHovered ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(isBugHovered ? 0.09 : 0.0))
+                    )
             }
-            .buttonStyle(PlainButtonStyle())
+            .buttonStyle(.plain)
+            .help("System Logs")
             .onHover { inside in
+                isBugHovered = inside
                 if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
             }
             .popover(isPresented: $showLogs, arrowEdge: .bottom) {
@@ -104,13 +255,30 @@ struct HeaderView: View {
                     .frame(width: 400, height: 300)
             }
         }
-        .padding(.horizontal)
+        .onChange(of: isConnecting) { _, connecting in
+            updatePulse(connecting)
+        }
+        .onAppear {
+            updatePulse(isConnecting)
+        }
     }
     
-    var statusColor: Color {
+    private func updatePulse(_ active: Bool) {
+        if active {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: false)) {
+                isPulsing = true
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                isPulsing = false
+            }
+        }
+    }
+    
+    private var statusColor: Color {
         switch connectionState {
         case .connected: return Theme.Colors.statusConnected
-        case .connecting: return Theme.Colors.statusConnecting
+        case .connecting, .searching: return Theme.Colors.statusConnecting
         case .error(_): return Theme.Colors.statusError
         default: return Theme.Colors.statusDisconnected
         }
@@ -123,52 +291,67 @@ struct PairingView: View {
     @FocusState private var isFieldFocused: Bool
     
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             Text("Pairing Required")
-                .font(.headline)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .foregroundColor(Theme.Colors.textPrimary)
             
             TextField("Enter 6-digit code", text: $pairingCode)
-                .textFieldStyle(PlainTextFieldStyle())
+                .textFieldStyle(.plain)
                 .padding(10)
-                .background(Color.black.opacity(0.3))
-                .cornerRadius(8)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.black.opacity(0.35))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                        )
+                )
                 .foregroundColor(Theme.Colors.textPrimary)
-                .font(.system(size: 18, weight: .bold, design: .monospaced))
+                .font(.system(size: 16, weight: .bold, design: .monospaced))
                 .multilineTextAlignment(.center)
-                .frame(width: 200)
+                .frame(width: 166)
                 .focused($isFieldFocused)
                 .onSubmit {
-                     network.sendPairingSecret(pairingCode)
-                     pairingCode = ""
+                    network.sendPairingSecret(pairingCode)
+                    pairingCode = ""
                 }
             
-            HStack(spacing: 15) {
+            HStack(spacing: 12) {
                 Button("Cancel") {
                     network.isPairing = false
                     network.disconnect()
                 }
-                .buttonStyle(PlainButtonStyle())
-                .padding(.horizontal, 12)
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundColor(Theme.Colors.textPrimary)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Color.red.opacity(0.3))
-                .cornerRadius(6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red.opacity(0.28)))
                 
                 Button("Pair Device") {
                     network.sendPairingSecret(pairingCode)
                     pairingCode = ""
                 }
-                .buttonStyle(PlainButtonStyle())
-                .padding(.horizontal, 12)
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Color.green.opacity(0.3))
-                .cornerRadius(6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.Colors.statusConnected.opacity(0.45)))
             }
         }
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 15).fill(Theme.Colors.darkBase).shadow(radius: 10))
-        .padding()
-        .zIndex(3)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Theme.Colors.chassisTop)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Theme.Gradients.chamferRim, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.65), radius: 16, x: 0, y: 8)
+        )
+        .padding(.horizontal, 12)
         .onAppear {
             isFieldFocused = true
         }
@@ -177,10 +360,12 @@ struct PairingView: View {
 
 struct LogView: View {
     @ObservedObject var logger = Logger.shared
+    
     var body: some View {
-        VStack {
+        VStack(spacing: 10) {
             HStack {
-                Text("System Logs").font(.headline)
+                Text("System Logs")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
                 Spacer()
                 Button("Copy") {
                     let pasteboard = NSPasteboard.general
@@ -188,66 +373,43 @@ struct LogView: View {
                     pasteboard.setString(logger.exportLogs(), forType: .string)
                 }
                 Button("Clear") { logger.clear() }
-            }.padding()
+            }
+            .padding(.horizontal, 4)
+            
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 5) {
                     ForEach(logger.logs) { log in
-                        HStack(alignment: .top) {
-                            Text(timeString(from: log.date)).font(.caption2).foregroundColor(.gray).frame(width: 60, alignment: .leading)
-                            VStack(alignment: .leading) {
-                                Text("[\(log.category)]").font(.caption2).fontWeight(.bold).foregroundColor(.blue)
-                                Text(log.message).font(.caption).foregroundColor(color(for: log.type))
+                        HStack(alignment: .top, spacing: 6) {
+                            Text(Logger.timeFormatter.string(from: log.date))
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.gray)
+                                .frame(width: 72, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("[\(log.category)]")
+                                    .font(.caption2)
+                                    .fontWeight(.bold)
+                                    .foregroundColor(Theme.Colors.accent)
+                                Text(log.message)
+                                    .font(.caption)
+                                    .foregroundColor(color(for: log.type))
                             }
                         }
                     }
-                }.padding()
-            }.background(Color.black.opacity(0.8)).cornerRadius(8)
-        }.padding().background(Theme.Colors.darkBase)
-    }
-    func timeString(from date: Date) -> String {
-        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm:ss.SSS"; return formatter.string(from: date)
-    }
-    func color(for type: OSLogType) -> Color {
-        switch type {
-        case .error, .fault: return .red
-        case .debug: return .gray
-        default: return .white
-        }
-    }
-}
-
-struct MicrophoneButton: View {
-    @ObservedObject var network = NetworkManager.shared
-    @State private var isRecording = false
-    
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(isRecording ? Color.red : Color.blue)
-                .shadow(color: isRecording ? Color.red.opacity(0.6) : Color.blue.opacity(0.4), radius: 10, x: 0, y: 5)
-            
-            Image(systemName: isRecording ? "mic.fill" : "mic")
-                .font(.system(size: 24, weight: .bold))
-                .foregroundColor(.white)
-        }
-        .frame(width: 64, height: 64)
-        .scaleEffect(isRecording ? 1.1 : 1.0)
-        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isRecording)
-        .gesture(
-            DragGesture(minimumDistance: 0)
-            .onChanged { _ in
-                if !isRecording {
-                    isRecording = true
-                    network.startVoiceSearch()
                 }
+                .padding(10)
             }
-            .onEnded { _ in
-                isRecording = false
-                network.stopVoiceSearch()
-            }
-        )
-        .onHover { inside in
-            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            .background(Color.black.opacity(0.75))
+            .cornerRadius(8)
+        }
+        .padding(12)
+        .background(Theme.Colors.chassisMid)
+    }
+    
+    private func color(for type: OSLogType) -> Color {
+        switch type {
+        case .error, .fault: return Theme.Colors.statusError
+        case .debug: return .gray
+        default: return Theme.Colors.textPrimary
         }
     }
 }
