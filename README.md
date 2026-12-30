@@ -1,106 +1,125 @@
-# RemoteGTV 📺
+# RemoteGTV
 
 <p align="center">
   <img src="Sources/RemoteGTV/AppIcon.png" width="128" height="128" alt="RemoteGTV Icon">
 </p>
 
-**RemoteGTV** is a native macOS application designed to control **Android TV** and **Google TV** devices directly from your desktop. It provides a lightweight, responsive, and aesthetically pleasing interface to navigate your TV without needing to reach for the physical remote or your phone.
-
-Built with **SwiftUI** and native system frameworks, it ensures high performance and seamlessly blends with the macOS ecosystem.
+**RemoteGTV** is a native macOS application designed to control **Android TV** and **Google TV** devices directly from your desktop. Styled after a compact anodized-aluminum remote (`196×330`), it uses SwiftUI and native Apple frameworks with zero external dependencies.
 
 ---
 
-## ✨ Features
+## Features
 
-*   **Native macOS Experience**: Designed with modern SwiftUI components for a look and feel that belongs on your Mac.
-*   **Auto-Discovery**: Automatically finds Android TV / Google TV devices on your local network using Bonjour (mDNS) / Network Service Discovery.
-*   **Secure Pairing**: Implements the official Android TV pairing protocol using TLS certificates for a secure and authenticated connection.
-*   **Full Remote Control**: Supports standard navigation keys (D-Pad), Back, Home, Volume control, Mute, and Power.
-*   **Voice Control**: Trigger Google Assistant and stream your voice command directly from your Mac's microphone.
-*   **Keyboard Support**: (Planned) Type on your Mac keyboard to input text on the TV.
-*   **Instant Connection**: Remembers previously paired devices for quick reconnection.
-*   **Wake-on-LAN**: (Implicit) Attempts to reconnect to the TV even if it was previously asleep (subject to TV support).
+- **Native macOS Experience**: Compact borderless SwiftUI window (`196×330`) with full-window background dragging and automatic quit on close.
+- **Auto-Discovery**: Finds Android TV / Google TV devices on your local network via Bonjour / mDNS (`_androidtvremote2._tcp`).
+- **Secure TLS Pairing**: Implements the Android TV Remote Protocol v2 pairing handshake on port `6467` using a self-signed RSA client certificate and 6-digit code verification, then switches to the control channel on port `6466`.
+- **Full Remote Controls**: Circular D-Pad (`Up`, `Down`, `Left`, `Right`, `OK`), 2×3 functional grid (`Home`, `Play/Pause`, `Back`, `Vol -`, `Mute`, `Vol +`), and a top-bar `Power` button.
+- **Keyboard Shortcuts**: Control your TV directly from your Mac keyboard with visual button-press feedback.
+- **Instant Reconnect & Sleep/Wake**: Remembers the last connected TV IP, reconnects with backoff, and handles macOS sleep/wake transitions.
+- **Built-in System Logs**: Click the ladybug icon in the header to inspect, copy, or clear live connection and protocol logs.
+- **Voice & Text Input Status**:
+  - *Voice*: Audio capture (`VoiceInputManager`) and protocol voice session handling exist in `Core/` and `Network/`, though the microphone button is not currently exposed in the compact UI.
+  - *Text Input*: Sending typed text directly into TV search/input fields is planned (keyboard shortcuts are active).
 
-## 🛠 Technology Stack
+## Keyboard Shortcuts
 
-This project is built using:
+| Mac Key | TV Action |
+| :--- | :--- |
+| `↑` `↓` `←` `→` | D-Pad Navigation |
+| `Enter` (`Return`) | Select / OK |
+| `Space` | Play / Pause |
+| `Esc` or `Backspace` | Back |
+| `H` | Home |
+| `P` | Power ON / OFF |
+| `F11` | Volume Up |
 
-*   **Language**: [Swift 5.9+](https://swift.org/)
-*   **Framework**: Swift Package Manager (SPM)
-*   **UI Framework**: [SwiftUI](https://developer.apple.com/xcode/swiftui/)
-*   **Architecture**: MVVM with Modular Structure (Core, Network, UI)
-*   **Networking**: `Network.framework` (NWConnection) for raw TCP/TLS socket communication.
-*   **Protocol**: Custom implementation of the **Android TV Remote Protocol v2** using efficient low-level Byte buffers.
-*   **Security**: Native `Security` framework for generating self-signed RSA certificates required for the pairing handshake.
-*   **Audio**: `AVFoundation` for capturing microphone input for Voice Search.
+## Technology Stack
 
-## 🚀 How to Build & Install
+- **Language**: [Swift 5.9+](https://swift.org/)
+- **Build System**: Swift Package Manager (`Package.swift`, no external dependencies)
+- **UI Framework**: [SwiftUI](https://developer.apple.com/xcode/swiftui/) + `AppKit`
+- **Networking**: `Network.framework` (`NWConnection`, `NWBrowser`) for mDNS discovery and raw TCP/TLS sockets
+- **Protocol**: Custom binary implementation of the **Android TV Remote Protocol v2** (`ProtocolBuffer.swift`)
+- **Security**: `Security` framework, `CryptoKit` (SHA-256), and OpenSSL self-signed certificate generation
+- **Audio**: `AVFoundation` (`AVAudioEngine`, 8 kHz 16-bit mono PCM)
+
+## Build & Install
 
 ### Prerequisites
-*   macOS 14.0 (Sonoma) or later.
-*   Xcode 15+ (for Swift compiler tools) or just the Command Line Tools.
+- macOS 14.0 (Sonoma) or later
+- Swift 5.9+ (Xcode 15+ or Xcode Command Line Tools)
 
-### Building from Source
+### Building the `.app` Bundle
 
-There is no need to open Xcode for a quick build. The project includes a shell script to compile and bundle the app automatically using Swift Package Manager.
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/geosub-m/RemoteGTV.git
+   cd RemoteGTV
+   ```
 
-1.  **Clone the repository:**
-    ```bash
-    git clone https://github.com/geosub-m/RemoteGTV.git
-    cd RemoteGTV
-    ```
+2. **Run the build script:**
+   ```bash
+   ./build_app.sh
+   ```
+   This compiles a release binary with `swift build -c release`, generates `AppIcon.icns` from `Sources/RemoteGTV/AppIcon.png`, creates `RemoteGTV.app` with `Info.plist`, and ad-hoc signs the bundle.
 
-2.  **Run the build script:**
-    ```bash
-    ./build_app.sh
-    ```
-    This script will:
-    *   Build the project using `swift build -c release`.
-    *   Generate the `RemoteGTV.app` bundle.
-    *   Create the application icon.
-    *   Sign the application (ad-hoc).
-
-3.  **Run the App:**
-    The application will be created in the project folder as `RemoteGTV.app`. You can double-click it or move it to your `/Applications` folder.
+3. **Run the App:**
+   Double-click `RemoteGTV.app` in the project directory or move it to `/Applications`.
 
 ### Running Tests
 
-This project uses **XCTest**. You can run all tests using:
+Run the `XCTest` unit test suite (covering `CryptoUtils`, `ProtocolBuffer`, and `RemoteProtocol`):
 
 ```bash
 swift test
 ```
 
-## 📂 Project Structure
+## Project Structure
 
-The project follows the standard Swift Package Manager structure with organized submodules:
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for a detailed overview of the protocol flow and module responsibilities.
 
-*   `Package.swift`: The package manifest defining targets and dependencies.
-*   `Sources/RemoteGTV/`:
-    *   **Core/**:
-        *   `Logger.swift`: Centralized logging system.
-        *   `VoiceInputManager.swift`: Handles audio recording and stream formatting for Voice Search.
-    *   **Network/**:
-        *   `NetworkManager.swift`: Main coordinator for connection and state.
-        *   `DiscoveryManager.swift`: Handles Bonjour/mDNS device discovery.
-        *   `RemoteProtocol.swift`, `ProtocolBuffer.swift`: Protocol definitions and serialization.
-        *   `RemoteMote.proto`: Protobuf definition (reference for v2 protocol).
-        *   `CryptoUtils.swift`, `CertUtils.swift`: Cryptography and Identity management.
-    *   **UI/**:
-        *   `RemoteTVApp.swift`: App entry point.
-        *   `ContentView.swift`: Main view assembly.
-        *   `Theme.swift`: Centralized design system (Colors, Layout).
-        *   **Components/**: Reusable UI views (`DeviceList.swift`, `DirectionalPad.swift`, `NeumorphicButton.swift`, etc.).
-*   `Tests/RemoteGTVTests/`:
-    *   Unit tests for Protocol execution, data serialization, and cryptographic logic using `XCTest`.
+```text
+RemoteGTV/
+├── Package.swift
+├── build_app.sh
+├── docs/
+│   └── ARCHITECTURE.md
+├── Sources/RemoteGTV/
+│   ├── AppIcon.png
+│   ├── Core/
+│   │   ├── Logger.swift
+│   │   └── VoiceInputManager.swift
+│   ├── Network/
+│   │   ├── CertUtils.swift
+│   │   ├── CryptoUtils.swift
+│   │   ├── DiscoveryManager.swift
+│   │   ├── NetworkManager.swift
+│   │   ├── ProtocolBuffer.swift
+│   │   ├── RemoteMote.proto
+│   │   └── RemoteProtocol.swift
+│   └── UI/
+│       ├── ContentView.swift
+│       ├── RemoteTVApp.swift
+│       ├── Theme.swift
+│       └── Components/
+│           ├── DeviceList.swift
+│           ├── DirectionalPad.swift
+│           ├── NeumorphicButton.swift
+│           ├── PlaybackControls.swift
+│           └── PowerButton.swift
+└── Tests/RemoteGTVTests/
+    ├── CryptoUtilsTests.swift
+    ├── ProtocolBufferTests.swift
+    └── RemoteProtocolTests.swift
+```
 
-## 🤝 Contributing
+## Contributing
 
-Contributions are welcome! If you find a bug or want to suggest a new feature (like App launching), feel free to open an issue or submit a pull request.
+Contributions are welcome! Please open an issue or submit a pull request using the repository templates.
 
-## 📄 License
+## License
 
-This project is open-source. Feel free to use and modify it.
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
 
 ---
 *Disclaimer: "Android TV" and "Google TV" are trademarks of Google LLC. This project is an unofficial client and is not affiliated with Google.*

@@ -1,4 +1,17 @@
+# macOS
 .DS_Store
-RemoteGTV.app
-.build
-.swiftpm
+
+# Swift Package Manager & Build Artifacts
+.build/
+.swiftpm/
+build/
+RemoteGTV.app/
+AppIcon.iconset/
+AppIcon.icns
+
+# Xcode
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+*.dSYM
+*.dSYM.zip
